@@ -463,8 +463,12 @@ struct TorrentDetailView: View {
             preview(t, f)
         case .play:
             run(t, f) { url in
+                let api = state.api
+                let sidecars = CloudSubtitleSource.candidates(files: t.files, video: f) { fileID in
+                    try await api.downloadLink(t.kind, id: t.id, fileID: fileID)
+                }
                 playing = IdentifiedURL(url: url, key: "\(t.kind.rawValue)-\(t.id)-\(f.id)",
-                                        title: f.displayName, engine: !f.isNativelyPlayable)
+                                        title: f.displayName, engine: !f.isNativelyPlayable, cloudSubtitles: sidecars)
             }
         case .cast:
             run(t, f) { url in castRequest = CastRequest(url: url, title: f.displayName, fileName: f.name) }
@@ -973,6 +977,7 @@ struct IdentifiedURL: Identifiable {
     var title: String = ""
     /// El archivo no lo abre el reproductor de Apple (MKV, AVI…): va al motor propio.
     var engine = false
+    var cloudSubtitles: [CloudSubtitleSource] = []
     var id: String { url.absoluteString }
 }
 

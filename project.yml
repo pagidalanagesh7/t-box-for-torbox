@@ -151,6 +151,9 @@ targets:
       - path: TBox/ProFeatures.swift
       - path: TBox/Credits.swift
       - path: TBox/LibraryRules.swift
+      - path: TBox/SubtitleFiles.swift
+      - path: TBox/SubtitleIO.swift
+      - path: TBox/OpenSubtitleClient.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.maniac75.tbox.tests

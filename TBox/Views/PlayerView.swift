@@ -1,15 +1,28 @@
 import SwiftUI
 import AVKit
 
-/// Elige el reproductor: el de Apple para lo que iOS abre solo, el motor propio para MKV y demás.
+/// El motor avanzado permite subtítulos externos y duales. Apple sigue disponible para video nativo.
 struct PlayerHost: View {
     let item: IdentifiedURL
+    @AppStorage("player.advanced") private var advancedByDefault = true
+    @State private var useAdvanced: Bool?
+
+    private var name: String { item.title.isEmpty ? item.url.lastPathComponent : item.title }
+
+    private var canSwitch: Bool {
+        guard !item.engine, item.key?.hasPrefix("stream-") != true else { return false }
+        let ext = (name as NSString).pathExtension.lowercased()
+        return ["mp4", "mov", "m4v"].contains(ext)
+    }
 
     var body: some View {
-        if item.engine {
-            EnginePlayerView(url: item.url, title: item.title, resumeKey: item.key)
+        if item.engine || (canSwitch && (useAdvanced ?? advancedByDefault)) {
+            EnginePlayerView(url: item.url, title: name, resumeKey: item.key,
+                             cloudSubtitles: item.cloudSubtitles,
+                             onUseNative: canSwitch ? { useAdvanced = false } : nil)
         } else {
-            PlayerView(url: item.url, resumeKey: item.key)
+            PlayerView(url: item.url, resumeKey: item.key,
+                       onUseAdvanced: canSwitch ? { useAdvanced = true } : nil)
         }
     }
 }
@@ -20,6 +33,7 @@ struct PlayerHost: View {
 struct PlayerView: View {
     let url: URL
     var resumeKey: String? = nil
+    var onUseAdvanced: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -36,6 +50,18 @@ struct PlayerView: View {
             .padding(.leading, 16)
             .padding(.top, 8)
             .accessibilityLabel(L("Cerrar"))
+            if let onUseAdvanced {
+                HStack {
+                    Spacer()
+                    Button(action: onUseAdvanced) {
+                        Image(systemName: "captions.bubble")
+                            .font(.headline).foregroundStyle(.white).padding(10)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                    .accessibilityLabel(subtitleL("Usar reproductor avanzado"))
+                }
+                .padding(.trailing, 16).padding(.top, 8)
+            }
         }
     }
 }
