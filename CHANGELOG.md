@@ -2,6 +2,14 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions before 0.3.0 are pre-releases.
 
+## [Unreleased]
+
+### Added
+- Advanced built-in playback for compatible MP4/MOV/M4V files, with an Apple player fallback.
+- Embedded primary/secondary subtitle selection, local SRT/VTT/ASS/SSA import, local matching sidecars and on-demand subtitles from the same TorBox download.
+- Preferred language, caption size, color, background, position and timing controls; optional OpenSubtitles.com search and download using your own API key.
+- Subtitle unit tests and a review-only IPA build workflow.
+
 ## [2.3.1] - 2026-12-29
 
 ### Added

@@ -390,6 +390,7 @@ struct LibrarySettingsView: View {
     @AppStorage("library.hideNames") private var hideNames = false
     @AppStorage("player.preferred") private var preferred = "builtin"
     @AppStorage("player.hidden") private var hiddenPlayers = ""
+    @AppStorage("player.advanced") private var advancedPlayer = true
     @State private var installed = Set<ExternalPlayer>()
     @Environment(\.scenePhase) private var scenePhase
 
@@ -411,6 +412,7 @@ struct LibrarySettingsView: View {
                     Text(verbatim: "T-Box").tag("builtin")
                     ForEach(visible, id: \.rawValue) { Text(verbatim: $0.name).tag($0.rawValue) }
                 }
+                Toggle(subtitleL("Reproductor avanzado para MP4 y MOV"), isOn: $advancedPlayer)
             } footer: {
                 Text("Aparece primero al tocar un video. T-Box reproduce MP4, MKV y la mayoría de los formatos, y recuerda dónde quedaste.")
             }

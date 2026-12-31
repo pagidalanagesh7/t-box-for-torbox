@@ -1,6 +1,7 @@
 import SwiftUI
 import AVKit
 import AetherEngine
+import UniformTypeIdentifiers
 
 /// El motor de video propio (AetherEngine): lee con FFmpeg lo que el reproductor de Apple no abre
 /// (MKV, AVI, DTS, TrueHD…) y lo muestra con el mismo reproductor del sistema.
@@ -20,6 +21,8 @@ struct EnginePlayerView: View {
     let url: URL
     let title: String
     var resumeKey: String? = nil
+    var cloudSubtitles: [CloudSubtitleSource] = []
+    var onUseNative: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var phase: PlaybackPhase = .loading
@@ -31,6 +34,22 @@ struct EnginePlayerView: View {
     @State private var activeAudio: Int?
     @State private var activeSubtitle: Int?
     @State private var cues: [SubtitleCue] = []
+    @State private var secondaryCues: [SubtitleCue] = []
+    @State private var activeSecondary: Int?
+    @State private var importedTracks: [ExternalSubtitleTrack] = []
+    @State private var subtitleTask: Task<Void, Never>?
+    @State private var subtitleBusy = false
+    @State private var sessionClosed = false
+    @State private var subtitleError: String?
+    @State private var showImporter = false
+    @State private var showOnline = false
+    @State private var showSubtitleOptions = false
+    @State private var subtitleDelay: Double = 0
+    @AppStorage("player.subtitle.language") private var subtitleLanguage = ""
+    @AppStorage("player.subtitle.size") private var subtitleSize = 21.0
+    @AppStorage("player.subtitle.opacity") private var subtitleOpacity = 0.35
+    @AppStorage("player.subtitle.color") private var subtitleColor = "white"
+    @AppStorage("player.subtitle.position") private var subtitlePosition = "bottom"
     @State private var showControls = true
     @State private var scrubbing: Double?
     @State private var failure: String?
@@ -55,6 +74,8 @@ struct EnginePlayerView: View {
                     .onReceive(engine.$activeAudioTrackIndex) { activeAudio = $0 }
                     .onReceive(engine.$activeSubtitleTrackIndex) { activeSubtitle = $0 }
                     .onReceive(engine.$subtitleCues) { cues = $0 }
+                    .onReceive(engine.$secondarySubtitleCues) { secondaryCues = $0 }
+                    .onReceive(engine.$activeSecondarySubtitleTrackIndex) { activeSecondary = $0 }
                     .onReceive(engine.clock.$currentTime) { tick($0) }
                     .onReceive(engine.clock.$sourceTime) { sourceTime = $0 }
                 Color.clear.contentShape(Rectangle()).ignoresSafeArea()
@@ -63,53 +84,170 @@ struct EnginePlayerView: View {
                 if showControls || failure != nil { controls(engine) }
                 // Encima de los controles, para que su sombra no apague el texto.
                 subtitles
+                if subtitleBusy { ProgressView().tint(.white).padding(16).background(.ultraThinMaterial, in: Capsule()) }
             } else {
-                message(L("No se pudo iniciar el reproductor."))
+                VStack(spacing: 12) {
+                    message(L("No se pudo iniciar el reproductor."))
+                    Button(L("Cerrar")) { dismiss() }.buttonStyle(.bordered)
+                }
             }
         }
         .preferredColorScheme(.dark)
         .statusBarHidden(!showControls)
         .task { await start() }
         .onDisappear { close() }
+        .onChange(of: subtitleDelay) { _, value in EnginePlayer.shared?.setSoftwareSubtitleDelay(value) }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                if let selected = urls.first { importLocalSubtitle(selected) }
+            case .failure(let error):
+                if !TorBoxAPI.isCancellation(error) { subtitleError = error.localizedDescription }
+            }
+            scheduleHide()
+        }
+        .sheet(isPresented: $showSubtitleOptions, onDismiss: scheduleHide) {
+            SubtitleOptionsView(language: $subtitleLanguage, size: $subtitleSize, opacity: $subtitleOpacity,
+                                color: $subtitleColor, position: $subtitlePosition, delay: $subtitleDelay)
+        }
+        .sheet(isPresented: $showOnline, onDismiss: scheduleHide) {
+            OnlineSubtitleView(videoName: title, preferredLanguage: subtitleLanguage) { data, name, language in
+                try await attachSubtitle(data: data, name: name, language: language)
+            }
+        }
+        .alert(subtitleL("Error de subtítulos"), isPresented: Binding(get: { subtitleError != nil },
+            set: { if !$0 { subtitleError = nil } })) {
+            Button("OK", role: .cancel) { subtitleError = nil }
+        } message: { Text(subtitleError ?? "") }
     }
 
     // MARK: Subtítulos
 
-    private var visibleCues: [SubtitleCue] {
-        cues.filter { $0.startTime <= sourceTime && sourceTime < $0.endTime }
+    private func visibleCues(_ list: [SubtitleCue]) -> [SubtitleCue] {
+        let adjustedTime = SubtitleFiles.cueTime(source: sourceTime, delay: subtitleDelay)
+        return list.filter { $0.startTime <= adjustedTime && adjustedTime < $0.endTime }
     }
 
     private var subtitles: some View {
         GeometryReader { geo in
+            let primary = visibleCues(cues)
+            let secondary = visibleCues(secondaryCues)
             VStack(spacing: 4) {
-                Spacer()
-                ForEach(visibleCues) { cue in
-                    switch cue.body {
-                    case .text(let text):
-                        subtitleText(text)
-                    case .richText(let runs):
-                        subtitleText(runs.map(\.text).joined())
-                    case .image(let image):
-                        Image(decorative: image.cgImage, scale: 1)
-                            .resizable().scaledToFit()
-                            .frame(maxWidth: geo.size.width * 0.8, maxHeight: geo.size.height * 0.25)
-                    }
-                }
+                cueGroup(subtitlePosition == "top" ? primary : secondary, width: geo.size.width, height: geo.size.height)
+                Spacer(minLength: 0)
+                cueGroup(subtitlePosition == "top" ? secondary : primary, width: geo.size.width, height: geo.size.height)
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.top, showControls ? 70 : 18)
             .padding(.bottom, showControls ? 110 : 28)
             .padding(.horizontal, 24)
         }
         .allowsHitTesting(false)
     }
 
+    @ViewBuilder private func cueGroup(_ list: [SubtitleCue], width: CGFloat, height: CGFloat) -> some View {
+        ForEach(list) { cue in
+            switch cue.body {
+            case .text(let text):
+                subtitleText(text)
+            case .richText(let runs):
+                // Preserve the readable text; authored ASS styling/placement is not reproduced here.
+                subtitleText(runs.map(\.text).joined())
+            case .image(let image):
+                Image(decorative: image.cgImage, scale: 1)
+                    .resizable().scaledToFit()
+                    .frame(maxWidth: width * 0.8, maxHeight: height * 0.25)
+            }
+        }
+    }
+
     private func subtitleText(_ text: String) -> some View {
         Text(verbatim: text.trimmingCharacters(in: .whitespacesAndNewlines))
-            .font(.title3.weight(.semibold))
+            .font(.system(size: CGFloat(subtitleSize), weight: .semibold))
             .multilineTextAlignment(.center)
-            .foregroundStyle(.white)
+            .foregroundStyle(subtitleColor == "yellow" ? Color.yellow : Color.white)
             .shadow(color: .black, radius: 2, x: 0, y: 1)
-            .shadow(color: .black.opacity(0.8), radius: 4)
+            .padding(.horizontal, 5).padding(.vertical, 2)
+            .background(Color.black.opacity(subtitleOpacity), in: RoundedRectangle(cornerRadius: 4))
+    }
+
+    private func openSubtitlePanel(_ action: () -> Void) {
+        hideTask?.cancel()
+        showControls = true
+        action()
+    }
+
+    private var canImportSubtitle: Bool {
+        switch phase {
+        case .playing, .paused: return !subtitleBusy && failure == nil
+        default: return false
+        }
+    }
+
+    private func importLocalSubtitle(_ selected: URL) {
+        performSubtitleImport {
+            let data = try await SubtitleIO.readLocal(selected)
+            try await attachSubtitle(data: data, name: selected.lastPathComponent,
+                                     language: SubtitleFiles.languageHint(selected.lastPathComponent, video: title))
+        }
+    }
+
+    private func importCloudSubtitle(_ source: CloudSubtitleSource) {
+        performSubtitleImport {
+            let remote = try await source.resolve()
+            let data = try await SubtitleIO.fetch(URLRequest(url: remote))
+            try await attachSubtitle(data: data, name: source.name, language: source.language)
+        }
+    }
+
+    private func performSubtitleImport(_ action: @escaping @MainActor () async throws -> Void) {
+        guard !subtitleBusy else { return }
+        showControls = true
+        hideTask?.cancel()
+        subtitleBusy = true
+        subtitleTask = Task { @MainActor in
+            defer { subtitleBusy = false; subtitleTask = nil; scheduleHide() }
+            do { try await action() }
+            catch is CancellationError {}
+            catch {
+                if !Task.isCancelled { subtitleError = subtitleL("No se pudo cargar el subtítulo") + ": " + error.localizedDescription }
+            }
+        }
+    }
+
+    @MainActor private func attachSubtitle(data: Data, name: String, language: String?) async throws {
+        guard !sessionClosed, let engine = EnginePlayer.shared else { throw CancellationError() }
+        try Task.checkCancellation()
+        let local = try SubtitleIO.temporaryFile(data: data, fileName: name)
+        var committed = false
+        defer { if !committed { try? FileManager.default.removeItem(at: local) } }
+        let track = ExternalSubtitleTrack(url: local, name: (name as NSString).lastPathComponent,
+                                          language: language, httpHeaders: [:])
+        // Decode with resource limits before replacing the existing track.
+        let candidate = try await engine.prepareExternalSubtitle(track)
+        defer { candidate.discard() }
+        try Task.checkCancellation()
+        guard !sessionClosed else { throw CancellationError() }
+        _ = try engine.commitExternalSubtitle(candidate)
+        committed = true
+        importedTracks.append(track)
+    }
+
+    private func nearbySubtitles() -> [ExternalSubtitleTrack] {
+        guard url.isFileURL else { return [] }
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey]
+        let siblings = (try? FileManager.default.contentsOfDirectory(at: url.deletingLastPathComponent(),
+                        includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles])) ?? []
+        return siblings.filter { SubtitleFiles.matches($0.lastPathComponent, video: url.lastPathComponent) }
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+            .compactMap { file in
+                guard let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true,
+                      values.isSymbolicLink != true, let size = values.fileSize,
+                      SubtitleFiles.allowedSize(Int64(size)) else { return nil }
+                return ExternalSubtitleTrack(url: file, name: file.lastPathComponent,
+                                             language: SubtitleFiles.languageHint(file.lastPathComponent, video: url.lastPathComponent),
+                                             httpHeaders: [:], formatHint: SubtitleFiles.fileExtension(file.lastPathComponent))
+            }
     }
 
     // MARK: Controles
@@ -197,13 +335,46 @@ struct EnginePlayerView: View {
                     }
                 }
             }
-            Section("Subtítulos") {
-                Button { engine.clearSubtitle() } label: {
+            Section(subtitleL("Subtítulo principal")) {
+                Button { engine.clearSubtitle(); scheduleHide() } label: {
                     trackRow(L("Ninguno"), selected: activeSubtitle == nil)
                 }
                 ForEach(subtitleTracks) { track in
-                    Button { engine.selectSubtitleTrack(index: track.id) } label: {
+                    Button { engine.selectSubtitleTrack(index: track.id); scheduleHide() } label: {
                         trackRow(EngineTrackLabel.text(track), selected: track.id == activeSubtitle)
+                    }
+                }
+            }
+            Menu(subtitleL("Segundo subtítulo")) {
+                Button { engine.clearSecondarySubtitle(); scheduleHide() } label: {
+                    trackRow(L("Ninguno"), selected: activeSecondary == nil)
+                }
+                ForEach(subtitleTracks) { track in
+                    Button { engine.selectSecondarySubtitleTrack(index: track.id); scheduleHide() } label: {
+                        trackRow(EngineTrackLabel.text(track), selected: track.id == activeSecondary)
+                    }
+                }
+            }
+            Section {
+                Button { openSubtitlePanel { showImporter = true } } label: {
+                    Label(subtitleL("Cargar archivo de subtítulos"), systemImage: "folder")
+                }.disabled(!canImportSubtitle)
+                if !cloudSubtitles.isEmpty {
+                    Menu(subtitleL("Subtítulos de la descarga")) {
+                        ForEach(cloudSubtitles) { source in
+                            Button { importCloudSubtitle(source) } label: { Text(verbatim: source.name) }
+                        }
+                    }.disabled(!canImportSubtitle)
+                }
+                Button { openSubtitlePanel { showOnline = true } } label: {
+                    Label(subtitleL("Subtítulos en línea"), systemImage: "magnifyingglass")
+                }.disabled(!canImportSubtitle)
+                Button { openSubtitlePanel { showSubtitleOptions = true } } label: {
+                    Label(subtitleL("Ajustes de subtítulos"), systemImage: "slider.horizontal.3")
+                }
+                if let onUseNative {
+                    Button(action: onUseNative) {
+                        Label(subtitleL("Usar reproductor de Apple"), systemImage: "play.rectangle")
                     }
                 }
             }
@@ -239,6 +410,9 @@ struct EnginePlayerView: View {
             Image(systemName: "exclamationmark.triangle").font(.title).foregroundStyle(.orange)
             Text(verbatim: text).multilineTextAlignment(.center).foregroundStyle(.white)
             Text("Prueba abrirlo en Infuse, VLC, VidHub u Outplayer.").font(.footnote).foregroundStyle(.white.opacity(0.7))
+            if let onUseNative {
+                Button(subtitleL("Usar reproductor de Apple"), action: onUseNative).buttonStyle(.borderedProminent)
+            }
         }
         .padding(24)
     }
@@ -259,8 +433,12 @@ struct EnginePlayerView: View {
         guard let engine = EnginePlayer.shared else { return }
         failure = nil
         do {
-            _ = try await engine.load(url: url, startPosition: saved > 10 ? saved : nil,
-                                      options: LoadOptions(preferredAudioLanguages: EngineTrackLabel.preferredLanguages))
+            var options = LoadOptions(preferredAudioLanguages: EngineTrackLabel.preferredLanguages)
+            options.preferredSubtitleLanguages = subtitleLanguage.isEmpty ? [] : [subtitleLanguage]
+            options.externalSubtitles = nearbySubtitles() + importedTracks
+            engine.maximumSubtitleOffsetSeconds = 10
+            engine.setSoftwareSubtitleDelay(subtitleDelay)
+            _ = try await engine.load(url: url, startPosition: saved > 10 ? saved : nil, options: options)
             scheduleHide()
         } catch is CancellationError {
         } catch {
@@ -269,10 +447,15 @@ struct EnginePlayerView: View {
     }
 
     private func close() {
+        sessionClosed = true
         hideTask?.cancel()
+        subtitleTask?.cancel()
         save(time, force: true)
         pip?.stop()
         EnginePlayer.shared?.stop()
+        EnginePlayer.shared?.setSoftwareSubtitleDelay(0)
+        for track in importedTracks { try? FileManager.default.removeItem(at: track.url) }
+        importedTracks.removeAll()
     }
 
     private func tick(_ seconds: Double) {
@@ -306,9 +489,11 @@ struct EnginePlayerView: View {
 
     private func scheduleHide() {
         hideTask?.cancel()
+        guard !sessionClosed else { return }
         hideTask = Task {
             try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled, isPlaying, scrubbing == nil else { return }
+            guard !Task.isCancelled, isPlaying, scrubbing == nil, !subtitleBusy,
+                  !showImporter, !showOnline, !showSubtitleOptions else { return }
             withAnimation(.easeInOut(duration: 0.2)) { showControls = false }
         }
     }

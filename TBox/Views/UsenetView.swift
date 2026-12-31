@@ -167,8 +167,13 @@ struct UsenetDetailView: View {
 
     private func play(_ file: TorrentFile) async {
         guard let url = await link(file) else { return }
+        let api = state.api
+        let itemID = item.id
+        let sidecars = CloudSubtitleSource.candidates(files: item.files, video: file) { fileID in
+            try await api.usenetLink(id: itemID, fileID: fileID)
+        }
         playing = IdentifiedURL(url: url, key: "usenet-\(item.id)-\(file.id)",
-                                title: file.displayName, engine: !file.isNativelyPlayable)
+                                title: file.displayName, engine: !file.isNativelyPlayable, cloudSubtitles: sidecars)
     }
 
     private func copy(_ file: TorrentFile) async {

@@ -163,7 +163,7 @@ final class LocalFileUI: ObservableObject {
     func open(_ url: URL) {
         let ext = url.pathExtension.lowercased()
         if Self.playable.contains(ext) {
-            playing = IdentifiedURL(url: url, key: "local-" + url.lastPathComponent)
+            playing = IdentifiedURL(url: url, key: "local-" + url.lastPathComponent, title: url.lastPathComponent)
         } else if MediaKind.videoFiles.contains(ext) || MediaKind.audioFiles.contains(ext) {
             // MKV, AVI, FLAC…: el reproductor de Apple no los abre; van al motor propio.
             playing = IdentifiedURL(url: url, key: "local-" + url.lastPathComponent,
